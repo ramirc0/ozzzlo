@@ -87,13 +87,14 @@ const TABS: [(Tab, &str, &str); 5] = [
 const ALARM_SOUND_HINTS: &str =
     "j/k move · enter preview · s stop · +/- vol · 1-5 tab · ? help · q quit";
 
-const HELP: [&str; 16] = [
+const HELP: [&str; 17] = [
     "1 to 5      switch tab (tab and shift-tab also work)",
     "j k         move down and up (arrow keys also work)",
     "space       play or pause the current sound",
     "+ -         volume up and down",
     "enter       play the selected sound, or toggle the selected alarm",
-    "s           stop a ringing alarm, or an alarm sound being played",
+    "s           snooze a ringing alarm, or stop an alarm sound being played",
+    "S           stop a ringing alarm",
     "a e d       add, edit or delete an alarm",
     "h l         change the selected setting",
     "r           ask the case for everything again",
@@ -232,13 +233,14 @@ pub fn on_key(app: &mut App, snapshot: &Snapshot, key: KeyEvent) -> Action {
         KeyCode::Char('c') => return Action::Reconnect,
         KeyCode::Char('A') => return Action::ConnectAudio,
         KeyCode::Char('?') => app.showing_help = true,
-        KeyCode::Char('s') => {
-            return Action::Send(match snapshot.sounding_alarm() {
-                Some(index) => vec![
-                    settings::stop_alarm(index),
-                    Frame::get(status::CURRENT_ALARM_STATE),
-                ],
-                None => vec![audio::stop_alarm_preview()],
+        KeyCode::Char('s' | 'S') => {
+            let alarm_state = Frame::get(status::CURRENT_ALARM_STATE);
+            return Action::Send(match (snapshot.sounding_alarm(), key.code) {
+                (Some(index), KeyCode::Char('S')) => {
+                    vec![settings::stop_alarm(index), alarm_state]
+                }
+                (Some(index), _) => vec![settings::snooze_alarm(index), alarm_state],
+                (None, _) => vec![audio::stop_alarm_preview()],
             });
         }
         KeyCode::Char('r') => return Action::Send(Snapshot::survey().to_vec()),
@@ -587,7 +589,7 @@ pub fn draw(canvas: &mut Canvas, app: &App, snapshot: &Snapshot) {
         let which = alarm.map_or(String::new(), |alarm| {
             format!("{:02}:{:02} ", alarm.hour, alarm.minute)
         });
-        let message = format!("The {which}alarm is ringing. s to stop");
+        let message = format!("The {which}alarm is ringing. s to snooze, S to stop");
         let alert = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
         popup(canvas, area, " Alarm ", vec![Line::raw(message)], alert);
     }
@@ -1278,20 +1280,30 @@ mod tests {
     }
 
     #[test]
-    fn a_ringing_alarm_shows_a_popup_and_s_stops_it() {
+    fn a_ringing_alarm_shows_a_popup_where_s_snoozes_and_shift_s_stops() {
         let mut snapshot = replayed();
         snapshot.apply(&"02 0a 03 02 00 01".parse().unwrap());
         let mut app = App {
             link: Link::Up,
             ..App::default()
         };
-        assert!(screen(&app, &snapshot, 80, 24).contains("alarm is ringing. s to stop"));
+        assert!(
+            screen(&app, &snapshot, 80, 24).contains("alarm is ringing. s to snooze, S to stop")
+        );
         assert_eq!(
             sent(press(&mut app, &snapshot, KeyCode::Char('s'))),
+            ["01 0a 02 02 00 01", "02 0a 01 00"]
+        );
+        assert_eq!(
+            sent(press(&mut app, &snapshot, KeyCode::Char('S'))),
             ["01 15 00 01 00", "02 0a 01 00"]
         );
-        snapshot.apply(&"02 0a 03 02 00 00".parse().unwrap());
+        snapshot.apply(&"02 0a 03 02 00 02".parse().unwrap());
         assert!(!screen(&app, &snapshot, 80, 24).contains("ringing"));
+        assert_eq!(
+            sent(press(&mut app, &snapshot, KeyCode::Char('S'))),
+            ["05 08 05 02 ff 00"]
+        );
     }
 
     #[test]

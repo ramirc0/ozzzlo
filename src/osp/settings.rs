@@ -10,6 +10,7 @@ pub const PRODUCT_NAME: Function = Function { block: 1, id: 2 };
 pub const ALARMS: Function = Function { block: 1, id: 6 };
 pub const SOUND_LOOP_LIST: Function = Function { block: 1, id: 7 };
 pub const CURRENT_SOUND_LOOP: Function = Function { block: 1, id: 8 };
+pub const SNOOZE_ALARM: Function = Function { block: 1, id: 10 };
 pub const SLEEP_TIMER: Function = Function { block: 1, id: 13 };
 pub const AUTO_START: Function = Function { block: 1, id: 16 };
 pub const ALARM_SOUND_LIST: Function = Function { block: 1, id: 18 };
@@ -279,6 +280,11 @@ pub fn stop_alarm(index: u8) -> Frame {
         operator: Operator::Set,
         payload: vec![index],
     }
+}
+
+/// A request to snooze the sounding alarm in slot `index`.
+pub fn snooze_alarm(index: u8) -> Frame {
+    Frame::set_get(SNOOZE_ALARM, vec![index, 1])
 }
 
 /// A request to make `loop_id` the selected sound loop.
@@ -598,6 +604,7 @@ mod tests {
     #[test]
     fn requests_match_the_vendor_frames() {
         assert_eq!(stop_alarm(10).to_string(), "01 15 00 01 0a");
+        assert_eq!(snooze_alarm(10).to_string(), "01 0a 02 02 0a 01");
         let alarm = Alarm {
             index: 3,
             hour: 7,

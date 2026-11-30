@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `s` snoozes a ringing alarm in the terminal interface.
+
+### Changed
+
+- `S` stops a ringing alarm in the terminal interface. `s` stopped it before.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
