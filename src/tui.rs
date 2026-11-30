@@ -17,7 +17,7 @@ use crate::case::{self, Case};
 use crate::logging;
 use crate::osp::audio::{self, PlayState};
 use crate::osp::settings::{self, Alarm, AutoStart, BluetoothMode, CaseClock, Days};
-use crate::osp::status::{self, BudsLocation};
+use crate::osp::status::{self, AlarmPhase, BudsLocation};
 use crate::osp::{Frame, Function, Operator};
 use crate::snapshot::Snapshot;
 use crate::sound_names::SoundNames;
@@ -94,7 +94,7 @@ const HELP: [&str; 17] = [
     "+ -         volume up and down",
     "enter       play the selected sound, or toggle the selected alarm",
     "s           snooze a ringing alarm, or stop an alarm sound being played",
-    "S           stop a ringing alarm",
+    "S           stop a ringing or snoozed alarm",
     "a e d       add, edit or delete an alarm",
     "h l         change the selected setting",
     "r           ask the case for everything again",
@@ -235,12 +235,15 @@ pub fn on_key(app: &mut App, snapshot: &Snapshot, key: KeyEvent) -> Action {
         KeyCode::Char('?') => app.showing_help = true,
         KeyCode::Char('s' | 'S') => {
             let alarm_state = Frame::get(status::CURRENT_ALARM_STATE);
-            return Action::Send(match (snapshot.sounding_alarm(), key.code) {
-                (Some(index), KeyCode::Char('S')) => {
-                    vec![settings::stop_alarm(index), alarm_state]
+            let alarm = snapshot.active_alarm();
+            return Action::Send(match (alarm, key.code) {
+                (Some(alarm), KeyCode::Char('S')) => {
+                    vec![settings::stop_alarm(alarm.index), alarm_state]
                 }
-                (Some(index), _) => vec![settings::snooze_alarm(index), alarm_state],
-                (None, _) => vec![audio::stop_alarm_preview()],
+                (Some(alarm), _) if alarm.phase == AlarmPhase::Sounding => {
+                    vec![settings::snooze_alarm(alarm.index), alarm_state]
+                }
+                _ => vec![audio::stop_alarm_preview()],
             });
         }
         KeyCode::Char('r') => return Action::Send(Snapshot::survey().to_vec()),
@@ -584,13 +587,20 @@ pub fn draw(canvas: &mut Canvas, app: &App, snapshot: &Snapshot) {
         let lines = vec![Line::raw(question)];
         popup(canvas, area, " Delete alarm ", lines, Style::new());
     }
-    if let Some(index) = snapshot.sounding_alarm() {
-        let alarm = snapshot.alarms.iter().find(|alarm| alarm.index == index);
+    if let Some(active) = snapshot.active_alarm() {
+        let alarm = snapshot
+            .alarms
+            .iter()
+            .find(|alarm| alarm.index == active.index);
         let which = alarm.map_or(String::new(), |alarm| {
             format!("{:02}:{:02} ", alarm.hour, alarm.minute)
         });
-        let message = format!("The {which}alarm is ringing. s to snooze, S to stop");
-        let alert = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+        let (state, color) = match active.phase {
+            AlarmPhase::Sounding => ("ringing. s to snooze, S to stop", Color::Red),
+            _ => ("snoozed. S to stop", Color::Yellow),
+        };
+        let message = format!("The {which}alarm is {state}");
+        let alert = Style::new().fg(color).add_modifier(Modifier::BOLD);
         popup(canvas, area, " Alarm ", vec![Line::raw(message)], alert);
     }
     if app.showing_help {
@@ -1298,12 +1308,45 @@ mod tests {
             sent(press(&mut app, &snapshot, KeyCode::Char('S'))),
             ["01 15 00 01 00", "02 0a 01 00"]
         );
-        snapshot.apply(&"02 0a 03 02 00 02".parse().unwrap());
-        assert!(!screen(&app, &snapshot, 80, 24).contains("ringing"));
+        snapshot.apply(&"02 0a 03 02 00 00".parse().unwrap());
+        assert!(!screen(&app, &snapshot, 80, 24).contains("alarm is"));
         assert_eq!(
             sent(press(&mut app, &snapshot, KeyCode::Char('S'))),
             ["05 08 05 02 ff 00"]
         );
+    }
+
+    #[test]
+    fn a_snoozed_alarm_keeps_a_yellow_popup_until_shift_s_stops_it() {
+        let mut snapshot = replayed();
+        snapshot.apply(&"02 0a 03 02 00 02".parse().unwrap());
+        let mut app = App {
+            link: Link::Up,
+            ..App::default()
+        };
+        assert!(screen(&app, &snapshot, 80, 24).contains("alarm is snoozed. S to stop"));
+        assert_eq!(popup_color(&snapshot, "snoozed"), Color::Yellow);
+        assert_eq!(
+            sent(press(&mut app, &snapshot, KeyCode::Char('s'))),
+            ["05 08 05 02 ff 00"]
+        );
+        assert_eq!(
+            sent(press(&mut app, &snapshot, KeyCode::Char('S'))),
+            ["01 15 00 01 00", "02 0a 01 00"]
+        );
+    }
+
+    fn popup_color(snapshot: &Snapshot, word: &str) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|canvas| draw(canvas, &App::default(), snapshot))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..80).map(|x| buffer[(x, 11)].symbol()).collect();
+        let column = row
+            .find(word)
+            .expect("the popup text sits on the middle row");
+        buffer[(row[..column].chars().count() as u16, 11)].fg
     }
 
     #[test]
@@ -1350,17 +1393,7 @@ mod tests {
     fn the_ringing_popup_is_red() {
         let mut snapshot = replayed();
         snapshot.apply(&"02 0a 03 02 00 01".parse().unwrap());
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|canvas| draw(canvas, &App::default(), &snapshot))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let row: String = (0..80).map(|x| buffer[(x, 11)].symbol()).collect();
-        let column = row
-            .find("ringing")
-            .expect("the popup text sits on the middle row");
-        let column = row[..column].chars().count() as u16;
-        assert_eq!(buffer[(column, 11)].fg, Color::Red);
+        assert_eq!(popup_color(&snapshot, "ringing"), Color::Red);
     }
 
     #[test]

@@ -136,11 +136,10 @@ impl Snapshot {
         requests
     }
 
-    /// The slot of the alarm that is sounding now.
-    pub fn sounding_alarm(&self) -> Option<u8> {
+    /// The alarm that is sounding or snoozed now.
+    pub fn active_alarm(&self) -> Option<AlarmState> {
         self.alarm_state
-            .filter(|state| state.phase == AlarmPhase::Sounding)
-            .map(|state| state.index)
+            .filter(|state| state.phase != AlarmPhase::Stopped)
     }
 
     /// The lowest alarm slot not in use.
