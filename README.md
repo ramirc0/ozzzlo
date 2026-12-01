@@ -15,6 +15,7 @@ It can:
 * play, pause and stop the sounds stored on the buds, and switch between them
 * change the volume, the sleep timer, auto-start and the Bluetooth mode
 * list, add, edit, toggle and delete alarms
+* snooze or stop a ringing alarm from the terminal interface
 * add and remove the sounds stored on the buds, from LC3 files
 * run as a terminal interface that follows the case live
 

@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
 ### Added
 
-- `s` snoozes a ringing alarm in the terminal interface. The alarm popup turns yellow and stays until `S` stops the alarm.
+- `s` snoozes a ringing alarm in the terminal interface for 9 minutes. The alarm popup turns yellow and stays until `S` cancels the snooze or the alarm is stopped.
 
 ### Changed
 
-- `S` stops a ringing or snoozed alarm in the terminal interface. `s` stopped it before.
+- `S` stops a ringing alarm in the terminal interface. `s` stopped it before.
 
 ## [0.2.0] - 2026-11-27
 
@@ -57,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log file with every frame exchanged, and backtraces on crashes.
 - Refusal to send firmware-update, factory-reset and manufacturing commands.
 
-[Unreleased]: https://github.com/ramirc0/ozzzlo/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ramirc0/ozzzlo/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ramirc0/ozzzlo/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ramirc0/ozzzlo/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ramirc0/ozzzlo/releases/tag/v0.1.0
