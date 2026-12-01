@@ -238,7 +238,20 @@ pub fn on_key(app: &mut App, snapshot: &Snapshot, key: KeyEvent) -> Action {
             let alarm = snapshot.active_alarm();
             return Action::Send(match (alarm, key.code) {
                 (Some(alarm), KeyCode::Char('S')) => {
-                    vec![settings::stop_alarm(alarm.index), alarm_state]
+                    let stored = snapshot.alarms.iter().find(|a| a.index == alarm.index);
+                    match (alarm.phase, stored) {
+                        // The case ignores StopAlarm during a snooze. Storing the
+                        // alarm disabled ends the snooze.
+                        (AlarmPhase::Snoozed, Some(stored)) => vec![
+                            settings::store_alarm(&Alarm {
+                                enabled: false,
+                                ..*stored
+                            }),
+                            settings::store_alarm(stored),
+                            alarm_state,
+                        ],
+                        _ => vec![settings::stop_alarm(alarm.index), alarm_state],
+                    }
                 }
                 (Some(alarm), _) if alarm.phase == AlarmPhase::Sounding => {
                     vec![settings::snooze_alarm(alarm.index), alarm_state]
@@ -1332,7 +1345,11 @@ mod tests {
         );
         assert_eq!(
             sent(press(&mut app, &snapshot, KeyCode::Char('S'))),
-            ["01 15 00 01 00", "02 0a 01 00"]
+            [
+                "01 06 02 07 00 06 2d 00 64 3e 08",
+                "01 06 02 07 00 06 2d 01 64 3e 08",
+                "02 0a 01 00"
+            ]
         );
     }
 
