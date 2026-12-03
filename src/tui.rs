@@ -5,13 +5,13 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListState, Paragraph};
 use ratatui::{DefaultTerminal, Frame as Canvas};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, interval_at, sleep_until};
+use tokio::time::{Instant, Sleep, interval_at, sleep, sleep_until};
 
 use crate::case::{self, Case};
 use crate::logging;
@@ -22,12 +22,15 @@ use crate::osp::{Frame, Function, Operator};
 use crate::snapshot::Snapshot;
 use crate::sound_names::SoundNames;
 
+mod clock;
+
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
 const VOLUME_STEP: u8 = 5;
 // Used for an alarm sound when the case has not reported its volume yet.
 const PREVIEW_VOLUME: u8 = 40;
 const LOG_PAGE_LINES: isize = 10;
+const CLOCK_SIZE: u16 = 3;
 const TIMER_STEP_MINUTES: u16 = 15;
 const TIMER_MAX_MINUTES: u16 = 480;
 const FIRST_RETRY: Duration = Duration::from_secs(2);
@@ -54,13 +57,14 @@ enum Tab {
     Settings,
     Device,
     Log,
+    Clock,
 }
 
-const TABS: [(Tab, &str, &str); 5] = [
+const TABS: [(Tab, &str, &str); 6] = [
     (
         Tab::Sounds,
         "Sounds",
-        "j/k move · enter play · space pause · +/- vol · 1-5 tab · ? help · q quit",
+        "j/k move · enter play · space pause · +/- vol · 1-6 tab · ? help · q quit",
     ),
     (
         Tab::Alarms,
@@ -75,20 +79,25 @@ const TABS: [(Tab, &str, &str); 5] = [
     (
         Tab::Device,
         "Device",
-        "r refresh · c connect · A audio · 1-5 tab · ? help · q quit",
+        "r refresh · c connect · A audio · 1-6 tab · ? help · q quit",
     ),
     (
         Tab::Log,
         "Log",
-        "j/k line · u/d page · g top · G follow · 1-5 tab · ? help · q quit",
+        "j/k line · u/d page · g top · G follow · 1-6 tab · ? help · q quit",
+    ),
+    (
+        Tab::Clock,
+        "Clock",
+        "[/] size · f fullscreen · space pause · +/- vol · 1-6 tab · ? help · q quit",
     ),
 ];
 
 const ALARM_SOUND_HINTS: &str =
-    "j/k move · enter preview · s stop · +/- vol · 1-5 tab · ? help · q quit";
+    "j/k move · enter preview · s stop · +/- vol · 1-6 tab · ? help · q quit";
 
-const HELP: [&str; 17] = [
-    "1 to 5      switch tab (tab and shift-tab also work)",
+const HELP: [&str; 19] = [
+    "1 to 6      switch tab (tab and shift-tab also work)",
     "j k         move down and up (arrow keys also work)",
     "space       play or pause the current sound",
     "+ -         volume up and down",
@@ -97,6 +106,8 @@ const HELP: [&str; 17] = [
     "S           stop a ringing or snoozed alarm",
     "a e d       add, edit or delete an alarm",
     "h l         change the selected setting",
+    "[ ]         shrink and grow the clock",
+    "f           show the clock alone, and bring the tabs back",
     "r           ask the case for everything again",
     "c           connect now",
     "A           connect this computer to the buds for audio",
@@ -155,6 +166,11 @@ pub struct App {
     dialog: Option<AlarmDialog>,
     deleting: Option<Alarm>,
     showing_help: bool,
+    /// How wide one dot of the clock is, in columns.
+    clock_size: u16,
+    clock_fullscreen: bool,
+    /// The terminal's size, which bounds the clock size.
+    pub screen: Size,
     /// Shown in the title bar.
     pub link: Link,
     /// The last thing the case refused or reported, shown above the key hints.
@@ -172,6 +188,9 @@ impl Default for App {
             dialog: None,
             deleting: None,
             showing_help: false,
+            clock_size: CLOCK_SIZE,
+            clock_fullscreen: false,
+            screen: Size::ZERO,
             link: Link::Connecting,
             notice: None,
         }
@@ -265,6 +284,7 @@ pub fn on_key(app: &mut App, snapshot: &Snapshot, key: KeyEvent) -> Action {
         KeyCode::Char('3') => app.tab = Tab::Settings,
         KeyCode::Char('4') => app.tab = Tab::Device,
         KeyCode::Char('5') => app.tab = Tab::Log,
+        KeyCode::Char('6') => app.tab = Tab::Clock,
         KeyCode::Tab | KeyCode::BackTab => {
             let delta = if key.code == KeyCode::Tab { 1 } else { -1 };
             let position = TABS.iter().position(|(tab, ..)| *tab == app.tab);
@@ -302,7 +322,7 @@ pub fn on_key(app: &mut App, snapshot: &Snapshot, key: KeyEvent) -> Action {
                     app.alarm_row = stepped(app.alarm_row, delta, snapshot.alarms.len());
                 }
                 Tab::Settings => app.setting_row = stepped(app.setting_row, delta, 3),
-                Tab::Device => {}
+                Tab::Device | Tab::Clock => {}
                 Tab::Log => {
                     app.log_scroll = scrolled(app.log_scroll, delta, logging::recent().len());
                 }
@@ -377,6 +397,16 @@ fn on_tab_key(app: &mut App, snapshot: &Snapshot, code: KeyCode) -> Action {
         }
         (Tab::Log, KeyCode::Char('g')) => app.log_scroll = usize::MAX,
         (Tab::Log, KeyCode::Char('G')) => app.log_scroll = 0,
+        (Tab::Clock, KeyCode::Char('f')) => app.clock_fullscreen = !app.clock_fullscreen,
+        (Tab::Clock, KeyCode::Esc) => app.clock_fullscreen = false,
+        (Tab::Clock, KeyCode::Char('[' | ']')) => {
+            let largest = clock::largest_size_in(clock_area(app, app.screen.into()).as_size());
+            let shown = app.clock_size.min(largest);
+            app.clock_size = match code {
+                KeyCode::Char(']') => (shown + 1).min(largest),
+                _ => shown.saturating_sub(1).max(1),
+            };
+        }
         (Tab::Settings, KeyCode::Char('h') | KeyCode::Left) => {
             return changed_setting(app.setting_row, -1, snapshot);
         }
@@ -537,56 +567,11 @@ pub fn draw(canvas: &mut Canvas, app: &App, snapshot: &Snapshot) {
         canvas.render_widget(Paragraph::new(message), area);
         return;
     }
-    let lid = match snapshot.lid_open {
-        Some(true) => " · lid open",
-        Some(false) => " · lid closed",
-        None => "",
-    };
-    let link = match &app.link {
-        Link::Up => Span::styled(format!("● connected{lid}"), Style::new().fg(Color::Green)),
-        Link::Connecting => Span::styled("○ connecting", Style::new().fg(Color::Yellow)),
-        Link::Down(reason) => Span::styled(format!("○ {reason}"), Style::new().fg(Color::Red)),
-    };
-    let on_alarm_sound = app.tab == Tab::Sounds
-        && app.sound_row >= snapshot.sound_loops.len()
-        && !snapshot.alarm_sounds.is_empty();
-    let hints = if on_alarm_sound {
-        ALARM_SOUND_HINTS
+    if app.tab == Tab::Clock && app.clock_fullscreen {
+        let now = jiff::ZonedDateTime::now().datetime();
+        clock::draw(canvas, clock_area(app, area), app.clock_size, now);
     } else {
-        let tab = TABS.iter().find(|(tab, ..)| *tab == app.tab);
-        tab.map_or("", |(_, _, hints)| hints)
-    };
-    let frame = Block::bordered()
-        .title_top(" ozzzlo ")
-        .title_top(Line::from(vec![Span::raw(" "), link, Span::raw(" ")]).right_aligned())
-        .title_bottom(key_hints(hints));
-    let inside = frame.inner(area);
-    canvas.render_widget(frame, area);
-    let [header, tabs, body, notice] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(inside);
-
-    let faded = if app.link == Link::Up {
-        Style::new()
-    } else {
-        dim()
-    };
-    canvas.render_widget(Paragraph::new(header_lines(snapshot)).style(faded), header);
-    canvas.render_widget(Paragraph::new(tab_line(app.tab, tabs.width)), tabs);
-    match app.tab {
-        Tab::Sounds => draw_sounds(canvas, body, app, snapshot),
-        Tab::Alarms => draw_alarms(canvas, body, app, snapshot),
-        Tab::Settings => draw_settings(canvas, body, app, snapshot),
-        Tab::Device => draw_device(canvas, body, app, snapshot),
-        Tab::Log => draw_log(canvas, body, app.log_scroll, &logging::recent()),
-    }
-    if let Some(text) = &app.notice {
-        let warning = Style::new().fg(Color::Yellow);
-        canvas.render_widget(Paragraph::new(format!(" {text}")).style(warning), notice);
+        draw_tabs(canvas, area, app, snapshot);
     }
 
     if let Some(dialog) = &app.dialog {
@@ -624,6 +609,76 @@ pub fn draw(canvas: &mut Canvas, app: &App, snapshot: &Snapshot) {
             HELP.iter().map(|line| Line::raw(*line)).collect(),
             Style::new(),
         );
+    }
+}
+
+/// The header, tab line, body and notice line inside the outer border.
+fn panes(area: Rect) -> [Rect; 4] {
+    Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(Block::bordered().inner(area))
+}
+
+fn clock_area(app: &App, screen: Rect) -> Rect {
+    if app.clock_fullscreen {
+        screen
+    } else {
+        panes(screen)[2]
+    }
+}
+
+fn draw_tabs(canvas: &mut Canvas, area: Rect, app: &App, snapshot: &Snapshot) {
+    let lid = match snapshot.lid_open {
+        Some(true) => " · lid open",
+        Some(false) => " · lid closed",
+        None => "",
+    };
+    let link = match &app.link {
+        Link::Up => Span::styled(format!("● connected{lid}"), Style::new().fg(Color::Green)),
+        Link::Connecting => Span::styled("○ connecting", Style::new().fg(Color::Yellow)),
+        Link::Down(reason) => Span::styled(format!("○ {reason}"), Style::new().fg(Color::Red)),
+    };
+    let on_alarm_sound = app.tab == Tab::Sounds
+        && app.sound_row >= snapshot.sound_loops.len()
+        && !snapshot.alarm_sounds.is_empty();
+    let hints = if on_alarm_sound {
+        ALARM_SOUND_HINTS
+    } else {
+        let tab = TABS.iter().find(|(tab, ..)| *tab == app.tab);
+        tab.map_or("", |(_, _, hints)| hints)
+    };
+    let frame = Block::bordered()
+        .title_top(" ozzzlo ")
+        .title_top(Line::from(vec![Span::raw(" "), link, Span::raw(" ")]).right_aligned())
+        .title_bottom(key_hints(hints));
+    canvas.render_widget(frame, area);
+    let [header, tabs, body, notice] = panes(area);
+
+    let faded = if app.link == Link::Up {
+        Style::new()
+    } else {
+        dim()
+    };
+    canvas.render_widget(Paragraph::new(header_lines(snapshot)).style(faded), header);
+    canvas.render_widget(Paragraph::new(tab_line(app.tab, tabs.width)), tabs);
+    match app.tab {
+        Tab::Sounds => draw_sounds(canvas, body, app, snapshot),
+        Tab::Alarms => draw_alarms(canvas, body, app, snapshot),
+        Tab::Settings => draw_settings(canvas, body, app, snapshot),
+        Tab::Device => draw_device(canvas, body, app, snapshot),
+        Tab::Log => draw_log(canvas, body, app.log_scroll, &logging::recent()),
+        Tab::Clock => {
+            let now = jiff::ZonedDateTime::now().datetime();
+            clock::draw(canvas, body, app.clock_size, now);
+        }
+    }
+    if let Some(text) = &app.notice {
+        let warning = Style::new().fg(Color::Yellow);
+        canvas.render_widget(Paragraph::new(format!(" {text}")).style(warning), notice);
     }
 }
 
@@ -1013,6 +1068,7 @@ async fn session(terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
     let mut battery_due = interval_at(Instant::now() + BATTERY_PERIOD, BATTERY_PERIOD);
 
     loop {
+        app.screen = terminal.size()?;
         terminal.draw(|canvas| draw(canvas, &app, &snapshot))?;
         phase = match phase {
             Phase::Waiting(until) => tokio::select! {
@@ -1033,6 +1089,7 @@ async fn session(terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
                     }
                     _ => Phase::Waiting(until),
                 },
+                () = next_minute() => Phase::Waiting(until),
             },
             Phase::Connecting(mut attempt) => tokio::select! {
                 connected = &mut attempt => match connected {
@@ -1060,6 +1117,7 @@ async fn session(terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
                     }
                     _ => Phase::Connecting(attempt),
                 },
+                () = next_minute() => Phase::Connecting(attempt),
             },
             Phase::Up(case) => {
                 let outcome = tokio::select! {
@@ -1086,6 +1144,7 @@ async fn session(terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
                         let battery = vec![Frame::get(status::BATTERY_LEVEL)];
                         send_all(&case, &mut snapshot, &mut app, battery).await
                     }
+                    () = next_minute() => Ok(()),
                 };
                 match outcome {
                     Ok(()) => Phase::Up(case),
@@ -1105,6 +1164,11 @@ async fn session(terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
             }
         };
     }
+}
+
+/// Wakes the event loop to redraw the clock.
+fn next_minute() -> Sleep {
+    sleep(clock::until_next_minute(jiff::ZonedDateTime::now().time()))
 }
 
 /// Brings up the audio link and reports the outcome in the notice line.
@@ -1597,6 +1661,72 @@ mod tests {
         assert_eq!(app.log_scroll, usize::MAX);
         press(&mut app, &snapshot, KeyCode::Char('G'));
         assert_eq!(app.log_scroll, 0);
+    }
+
+    #[test]
+    fn brackets_resize_the_clock_within_what_fits() {
+        let snapshot = replayed();
+        let mut app = App {
+            screen: Size::new(80, 24),
+            ..App::default()
+        };
+        press(&mut app, &snapshot, KeyCode::Char('6'));
+        assert_eq!(app.clock_size, 3);
+        for _ in 0..5 {
+            press(&mut app, &snapshot, KeyCode::Char(']'));
+        }
+        assert_eq!(app.clock_size, 4);
+        press(&mut app, &snapshot, KeyCode::Char('['));
+        assert_eq!(app.clock_size, 3);
+        for _ in 0..5 {
+            press(&mut app, &snapshot, KeyCode::Char('['));
+        }
+        assert_eq!(app.clock_size, 1);
+    }
+
+    #[test]
+    fn a_fullscreen_clock_has_more_room_to_grow() {
+        let snapshot = replayed();
+        let mut app = App {
+            screen: Size::new(120, 40),
+            ..App::default()
+        };
+        press(&mut app, &snapshot, KeyCode::Char('6'));
+        for _ in 0..20 {
+            press(&mut app, &snapshot, KeyCode::Char(']'));
+        }
+        assert_eq!(app.clock_size, 6);
+        press(&mut app, &snapshot, KeyCode::Char('f'));
+        press(&mut app, &snapshot, KeyCode::Char(']'));
+        assert_eq!(app.clock_size, 7);
+    }
+
+    #[test]
+    fn f_shows_the_clock_alone_and_escape_brings_the_tabs_back() {
+        let snapshot = replayed();
+        let mut app = App::default();
+        press(&mut app, &snapshot, KeyCode::Char('6'));
+        let framed = screen(&app, &snapshot, 80, 24);
+        assert!(framed.contains("[6 Clock]"));
+        assert!(framed.contains("f fullscreen"));
+        assert!(framed.contains('█'));
+        press(&mut app, &snapshot, KeyCode::Char('f'));
+        let alone = screen(&app, &snapshot, 80, 24);
+        assert!(!alone.contains("ozzzlo"));
+        assert!(!alone.contains("Clock"));
+        assert!(alone.contains('█'));
+        press(&mut app, &snapshot, KeyCode::Esc);
+        assert!(screen(&app, &snapshot, 80, 24).contains("[6 Clock]"));
+    }
+
+    #[test]
+    fn a_ringing_alarm_shows_over_the_fullscreen_clock() {
+        let mut snapshot = replayed();
+        let mut app = App::default();
+        press(&mut app, &snapshot, KeyCode::Char('6'));
+        press(&mut app, &snapshot, KeyCode::Char('f'));
+        snapshot.apply(&"02 0a 03 02 00 01".parse().unwrap());
+        assert!(screen(&app, &snapshot, 80, 24).contains("alarm is ringing"));
     }
 
     #[test]

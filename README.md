@@ -18,6 +18,7 @@ It can:
 * snooze or stop a ringing alarm from the terminal interface
 * add and remove the sounds stored on the buds, from LC3 files
 * run as a terminal interface that follows the case live
+* show a resizable full-screen clock in the terminal interface
 
 It cannot:
 
