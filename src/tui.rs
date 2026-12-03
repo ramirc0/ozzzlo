@@ -4,6 +4,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use jiff::SignedDuration;
+use jiff::civil::DateTime;
+
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
@@ -568,8 +571,7 @@ pub fn draw(canvas: &mut Canvas, app: &App, snapshot: &Snapshot) {
         return;
     }
     if app.tab == Tab::Clock && app.clock_fullscreen {
-        let now = jiff::ZonedDateTime::now().datetime();
-        clock::draw(canvas, clock_area(app, area), app.clock_size, now);
+        draw_clock(canvas, clock_area(app, area), app, snapshot);
     } else {
         draw_tabs(canvas, area, app, snapshot);
     }
@@ -631,6 +633,24 @@ fn clock_area(app: &App, screen: Rect) -> Rect {
     }
 }
 
+/// Names the next alarm to ring, with its weekday when that is over a day away.
+fn next_alarm_note(alarms: &[Alarm], now: DateTime) -> String {
+    let next = alarms.iter().filter_map(|alarm| alarm.next_ring(now)).min();
+    match next {
+        Some(ring) if ring.duration_since(now) < SignedDuration::from_hours(24) => {
+            ring.strftime("Alarm %H:%M").to_string()
+        }
+        Some(ring) => ring.strftime("Alarm %a %H:%M").to_string(),
+        None => String::new(),
+    }
+}
+
+fn draw_clock(canvas: &mut Canvas, area: Rect, app: &App, snapshot: &Snapshot) {
+    let now = jiff::ZonedDateTime::now().datetime();
+    let note = next_alarm_note(&snapshot.alarms, now);
+    clock::draw(canvas, area, app.clock_size, now, &note);
+}
+
 fn draw_tabs(canvas: &mut Canvas, area: Rect, app: &App, snapshot: &Snapshot) {
     let lid = match snapshot.lid_open {
         Some(true) => " · lid open",
@@ -671,10 +691,7 @@ fn draw_tabs(canvas: &mut Canvas, area: Rect, app: &App, snapshot: &Snapshot) {
         Tab::Settings => draw_settings(canvas, body, app, snapshot),
         Tab::Device => draw_device(canvas, body, app, snapshot),
         Tab::Log => draw_log(canvas, body, app.log_scroll, &logging::recent()),
-        Tab::Clock => {
-            let now = jiff::ZonedDateTime::now().datetime();
-            clock::draw(canvas, body, app.clock_size, now);
-        }
+        Tab::Clock => draw_clock(canvas, body, app, snapshot),
     }
     if let Some(text) = &app.notice {
         let warning = Style::new().fg(Color::Yellow);
@@ -1717,6 +1734,26 @@ mod tests {
         assert!(alone.contains('█'));
         press(&mut app, &snapshot, KeyCode::Esc);
         assert!(screen(&app, &snapshot, 80, 24).contains("[6 Clock]"));
+    }
+
+    #[test]
+    fn the_clock_names_the_next_enabled_alarm() {
+        let snapshot = replayed();
+        // 2026-12-04 is a Friday. The 06:45 alarm repeats on weekdays.
+        let friday = jiff::civil::date(2026, 12, 4);
+        assert_eq!(
+            next_alarm_note(&snapshot.alarms, friday.at(22, 0, 0, 0)),
+            "Alarm Mon 06:45"
+        );
+        assert_eq!(
+            next_alarm_note(&snapshot.alarms, friday.at(1, 0, 0, 0)),
+            "Alarm 06:45"
+        );
+        assert_eq!(next_alarm_note(&[], friday.at(1, 0, 0, 0)), "");
+        let mut app = App::default();
+        press(&mut app, &snapshot, KeyCode::Char('6'));
+        press(&mut app, &snapshot, KeyCode::Char('f'));
+        assert!(screen(&app, &snapshot, 80, 24).contains("06:45"));
     }
 
     #[test]

@@ -3,6 +3,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+use jiff::ToSpan;
+use jiff::civil::{DateTime, Time};
+
 use super::{Frame, Function, Malformed, Operator};
 
 pub const GET_ALL: Function = Function { block: 1, id: 1 };
@@ -224,6 +227,27 @@ pub struct Alarm {
 }
 
 impl Alarm {
+    /// When the alarm next rings after `now`, or `None` while it is disabled.
+    pub fn next_ring(&self, now: DateTime) -> Option<DateTime> {
+        if !self.enabled {
+            return None;
+        }
+        let time = Time::new(
+            self.hour.try_into().ok()?,
+            self.minute.try_into().ok()?,
+            0,
+            0,
+        )
+        .ok()?;
+        (0..=7).find_map(|ahead: i64| {
+            let date = now.date().checked_add(ahead.days()).ok()?;
+            let weekday = date.weekday().to_sunday_zero_offset();
+            let repeats_then = self.days.0 & 0x7f == 0 || self.days.0 & (1 << weekday) != 0;
+            let ring = date.to_datetime(time);
+            (repeats_then && ring > now).then_some(ring)
+        })
+    }
+
     /// Reads an `Alarms` reply: a count, then one 7-byte record per alarm.
     ///
     /// # Errors
@@ -562,6 +586,51 @@ mod tests {
         assert_eq!(first.days.to_string(), "weekdays");
         assert!(!alarms[1].enabled);
         assert_eq!(alarms[1].days.to_string(), "weekends");
+    }
+
+    #[test]
+    fn an_alarm_next_rings_on_its_first_repeat_day_after_now() {
+        use jiff::civil::date;
+        let weekdays = Alarm {
+            index: 0,
+            hour: 6,
+            minute: 45,
+            enabled: true,
+            volume: 60,
+            days: Days(0x3e),
+            sound: 8,
+        };
+        // 2026-12-04 is a Friday.
+        let friday = date(2026, 12, 4);
+        assert_eq!(
+            weekdays.next_ring(friday.at(6, 44, 0, 0)),
+            Some(friday.at(6, 45, 0, 0))
+        );
+        assert_eq!(
+            weekdays.next_ring(friday.at(6, 45, 0, 0)),
+            Some(date(2026, 12, 7).at(6, 45, 0, 0))
+        );
+        let once = Alarm {
+            days: Days(0),
+            ..weekdays
+        };
+        assert_eq!(
+            once.next_ring(friday.at(23, 0, 0, 0)),
+            Some(date(2026, 12, 5).at(6, 45, 0, 0))
+        );
+        let only_fridays = Alarm {
+            days: Days(1 << 5),
+            ..weekdays
+        };
+        assert_eq!(
+            only_fridays.next_ring(friday.at(12, 0, 0, 0)),
+            Some(date(2026, 12, 11).at(6, 45, 0, 0))
+        );
+        let disabled = Alarm {
+            enabled: false,
+            ..weekdays
+        };
+        assert_eq!(disabled.next_ring(friday.at(0, 0, 0, 0)), None);
     }
 
     #[test]

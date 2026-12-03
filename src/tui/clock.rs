@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::civil::{DateTime, Time};
 use ratatui::Frame as Canvas;
 use ratatui::layout::{Alignment, Constraint, Rect, Size};
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
@@ -24,8 +24,8 @@ const DIGITS: [[&str; 5]; 10] = [
 const COLON: [&str; 5] = [" ", "#", " ", "#", " "];
 const FACE_WIDTH: u16 = 17;
 const FACE_HEIGHT: u16 = 5;
-// A blank row and the date sit under the digits.
-const DATE_ROWS: u16 = 2;
+// A blank row, the date and a note sit under the digits.
+const CAPTION_ROWS: u16 = 3;
 
 /// The dots of `HH:MM`, one string per dot row, `#` where a dot is lit.
 fn face(time: Time) -> [String; 5] {
@@ -66,10 +66,10 @@ fn rows(time: Time, size: u16) -> Vec<String> {
         .collect()
 }
 
-/// The largest clock size that fits `area` with its date line.
+/// The largest clock size that fits `area` with the lines under the digits.
 pub fn largest_size_in(area: Size) -> u16 {
     let by_width = area.width / FACE_WIDTH;
-    let by_height = 2 * area.height.saturating_sub(DATE_ROWS) / FACE_HEIGHT;
+    let by_height = 2 * area.height.saturating_sub(CAPTION_ROWS) / FACE_HEIGHT;
     by_width.min(by_height).max(1)
 }
 
@@ -83,7 +83,9 @@ pub fn until_next_minute(now: Time) -> Duration {
 }
 
 /// Paints `now` in the middle of `area`, at `size` or the largest size that fits.
-pub fn draw(canvas: &mut Canvas, area: Rect, size: u16, now: DateTime) {
+///
+/// The date goes under the digits, and `note` under the date.
+pub fn draw(canvas: &mut Canvas, area: Rect, size: u16, now: DateTime, note: &str) {
     let size = size.clamp(1, largest_size_in(area.as_size()));
     let mut lines: Vec<Line> = rows(now.time(), size)
         .into_iter()
@@ -91,6 +93,7 @@ pub fn draw(canvas: &mut Canvas, area: Rect, size: u16, now: DateTime) {
         .collect();
     lines.push(Line::raw(""));
     lines.push(Line::raw(now.strftime("%A %Y-%m-%d").to_string()));
+    lines.push(Line::styled(note, Style::new().add_modifier(Modifier::DIM)));
     let place = area.centered_vertically(Constraint::Length(lines.len() as u16));
     canvas.render_widget(Paragraph::new(lines).alignment(Alignment::Center), place);
 }
@@ -141,7 +144,7 @@ mod tests {
     fn the_largest_size_leaves_room_for_the_date() {
         assert_eq!(largest_size_in(Size::new(78, 18)), 4);
         assert_eq!(largest_size_in(Size::new(80, 24)), 4);
-        assert_eq!(largest_size_in(Size::new(200, 12)), 4);
+        assert_eq!(largest_size_in(Size::new(200, 12)), 3);
         assert_eq!(largest_size_in(Size::new(200, 60)), 11);
         assert_eq!(largest_size_in(Size::new(10, 2)), 1);
     }
@@ -159,15 +162,16 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_clock_shrinks_to_the_area_and_shows_the_date() {
+    fn an_oversized_clock_shrinks_to_the_area_and_shows_the_date_and_note() {
         let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
         let now = date(2026, 12, 2).at(23, 7, 0, 0);
         terminal
-            .draw(|canvas| draw(canvas, canvas.area(), 9, now))
+            .draw(|canvas| draw(canvas, canvas.area(), 9, now, "Alarm 06:45"))
             .unwrap();
         let screen = terminal.backend().to_string();
         let top = format!("   {}", rows(now.time(), 2)[0]);
         assert!(screen.contains(&top), "{screen}");
         assert!(screen.contains("Wednesday 2026-12-02"));
+        assert!(screen.contains("Alarm 06:45"));
     }
 }

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Clock tab in the terminal interface that shows the time in large digits with the date. `[` and `]` shrink and grow the digits, and `f` shows the clock alone on the whole terminal.
+- Clock tab in the terminal interface that shows the time in large digits with the date and the next alarm. `[` and `]` shrink and grow the digits, and `f` shows the clock alone on the whole terminal.
 
 ## [0.3.0] - 2026-12-01
 
